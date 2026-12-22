@@ -1,0 +1,11 @@
+sourceVersion: 1
+kind: endpoint
+id: load-messages
+description: "Return the latest chat messages"
+method: "GET"
+runtime: javascript
+script: |
+  export default function handle(req, ns) {
+    const chat = ns.records.get("chat_messages", "global");
+    return { ok: true, messages: chat?.messages ?? [] };
+  }

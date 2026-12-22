@@ -1,136 +1,127 @@
-using System;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Sandbox.Network;
 
 namespace Sandbox;
 
 /// <summary>
-/// Manages chat state — periodically syncs messages from Network Storage,
-/// sends new messages via the "send-message" endpoint, and keeps
-/// a local list (last 20) for the UI to read.
+/// Opens a lobby and keeps the chat in step with the server. The server owns the message log; after a player sends a
+/// message, everyone in the lobby is told to fetch it again.
 /// </summary>
-public sealed class ChatManager : Component
+public sealed class ChatManager : Component, Component.INetworkListener
 {
 	public static ChatManager Instance { get; private set; }
 
-	public List<ChatMessage> Messages { get; private set; } = new();
-	public bool IsLoaded { get; private set; }
-	public bool IsSending { get; private set; }
+	public IReadOnlyList<ChatMessage> Messages { get; private set; } = [];
 
-	/// <summary>How often (in seconds) to sync messages from the server.</summary>
-	[Property] public float SyncInterval { get; set; } = 10f;
+	/// <summary>Why the last message was refused, or empty.</summary>
+	public string Error { get; private set; } = "";
 
-	/// <summary>Seconds remaining until the next server sync.</summary>
-	public float SecondsUntilSync => MathF.Max( 0, _nextSyncTime - RealTime.Now );
+	/// <summary>Changes whenever <see cref="Messages"/> or <see cref="Error"/> does, so the panel knows when to redraw.</summary>
+	public int Revision { get; private set; }
 
-	private float _nextSyncTime;
-	private bool _isSyncing;
+	/// <summary>Seconds between refreshes. This picks up messages from players in other lobbies.</summary>
+	[Property] public float RefreshInterval { get; set; } = 10f;
 
-	private const int MaxMessages = 20;
+	private TimeUntil _nextRefresh;
+	private bool _refreshing;
+	private bool _refreshAgain;
+	private bool _sending;
 
 	protected override void OnStart()
 	{
 		Instance = this;
-		_ = LoadMessagesAsync();
+		if ( !Networking.IsActive )
+			Networking.CreateLobby( new LobbyConfig { MaxPlayers = 16, Name = "Network Storage chat" } );
+	}
+
+	/// <summary>
+	/// Runs on the host for every player who joins. The component lets that player's storage calls go through the host,
+	/// which a second game instance on one PC needs: it has no Steam account of its own to sign in with.
+	/// </summary>
+	public void OnActive( Connection connection )
+	{
+		var player = new GameObject( true, $"Player - {connection.DisplayName}" );
+		player.AddComponent<NetworkStorageProxyComponent>();
+		player.NetworkSpawn( connection );
+	}
+
+	protected override void OnDestroy()
+	{
+		if ( Instance == this ) Instance = null;
 	}
 
 	protected override void OnUpdate()
 	{
-		if ( !IsLoaded ) return;
-		if ( _isSyncing ) return;
+		if ( _nextRefresh ) _ = RefreshAsync();
+	}
 
-		if ( RealTime.Now >= _nextSyncTime )
+	public async Task RefreshAsync()
+	{
+		_nextRefresh = RefreshInterval;
+		if ( _refreshing )
 		{
-			_ = SyncMessagesAsync();
+			// The running request may have been answered before the newest message was stored.
+			_refreshAgain = true;
+			return;
+		}
+
+		_refreshing = true;
+		try
+		{
+			do
+			{
+				_refreshAgain = false;
+				if ( await NetworkStorage.CallEndpoint( "load-messages" ) is { } data ) Show( data );
+			}
+			while ( _refreshAgain );
+		}
+		finally
+		{
+			_refreshing = false;
 		}
 	}
 
-	private void ScheduleNextSync()
+	/// <summary>Sends a message. Returns false when the server refused it; <see cref="Error"/> says why.</summary>
+	public async Task<bool> SendAsync( string text )
 	{
-		_nextSyncTime = RealTime.Now + SyncInterval;
-	}
-
-	private async Task LoadMessagesAsync()
-	{
-		await FetchMessages();
-		IsLoaded = true;
-		ScheduleNextSync();
-	}
-
-	private async Task SyncMessagesAsync()
-	{
-		_isSyncing = true;
-		await FetchMessages();
-		_isSyncing = false;
-		ScheduleNextSync();
-	}
-
-	private async Task FetchMessages()
-	{
-		var result = await NetworkStorage.CallEndpoint( "load-messages" );
-
-		if ( !result.HasValue )
-			return;
-
-		var data = result.Value;
-
-		if ( !data.TryGetProperty( "messages", out var arr ) || arr.ValueKind != JsonValueKind.Array )
-			return;
-
-		var all = new List<ChatMessage>();
-
-		foreach ( var msg in arr.EnumerateArray() )
+		if ( _sending ) return false;
+		_sending = true;
+		try
 		{
-			var text = JsonHelpers.GetString( msg, "text", "" );
-			var name = JsonHelpers.GetString( msg, "displayName", "Unknown" );
-			var tsRaw = JsonHelpers.GetString( msg, "timestamp", "" );
-			long ts = DateTimeOffset.TryParse( tsRaw, out var dto )
-				? dto.ToUnixTimeSeconds()
-				: (long)JsonHelpers.GetFloat( msg, "timestamp", 0 );
-			all.Add( new ChatMessage( name, text, ts ) );
+			var data = await NetworkStorage.CallEndpoint( "send-message", new { text, displayName = Connection.Local.DisplayName } );
+			if ( data is null )
+			{
+				Error = NetworkStorage.TryGetLastEndpointError( "send-message", out _, out var message ) ? message : "The server did not answer.";
+				Revision++;
+				return false;
+			}
+
+			Error = "";
+			Show( data.Value );
+			AnnounceMessage();
+			return true;
 		}
-
-		// Keep only the last 20 messages
-		if ( all.Count > MaxMessages )
-			all = all.GetRange( all.Count - MaxMessages, MaxMessages );
-
-		Messages = all;
-		Log.Info( $"[Chat] Synced {Messages.Count} messages" );
+		finally
+		{
+			_sending = false;
+		}
 	}
 
-	public async Task SendMessage( string text )
+	private void Show( JsonElement data )
 	{
-		if ( string.IsNullOrWhiteSpace( text ) )
-			return;
+		if ( !data.TryGetProperty( "messages", out var list ) || list.ValueKind != JsonValueKind.Array ) return;
+		Messages = list.EnumerateArray()
+			.Select( m => new ChatMessage( JsonHelpers.GetString( m, "displayName", "Player" ), JsonHelpers.GetString( m, "text", "" ) ) )
+			.ToList();
+		Revision++;
+	}
 
-		if ( IsSending )
-			return;
-
-		IsSending = true;
-
-		var displayName = Connection.Local?.DisplayName ?? "Player";
-		var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-
-		// Optimistic — add locally right away
-		var msg = new ChatMessage( displayName, text, timestamp );
-		Messages.Add( msg );
-
-		// Trim to last 20 locally too
-		if ( Messages.Count > MaxMessages )
-			Messages = Messages.GetRange( Messages.Count - MaxMessages, MaxMessages );
-
-		var result = await NetworkStorage.CallEndpoint( "send-message", new
-		{
-			text,
-			displayName
-		} );
-
-		if ( !result.HasValue )
-		{
-			Messages.Remove( msg );
-			Log.Warning( "[Chat] Failed to send message" );
-		}
-
-		IsSending = false;
+	/// <summary>Carries no text on purpose: clients only believe what the server returns.</summary>
+	[Rpc.Broadcast]
+	private static void AnnounceMessage()
+	{
+		if ( Rpc.Caller == Connection.Local ) return;
+		if ( Instance.IsValid() ) _ = Instance.RefreshAsync();
 	}
 }

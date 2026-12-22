@@ -1,5 +1,5 @@
 {
-  "Title": "My Project 4",
+  "Title": "Network Storage Chat",
   "Type": "game",
   "Org": "local",
   "Ident": "my_project_4",
@@ -11,7 +11,7 @@
   "Mounts": null,
   "IsStandaloneOnly": false,
   "Metadata": {
-    "MaxPlayers": 64,
+    "MaxPlayers": 16,
     "MinPlayers": 1,
     "TickRate": 50,
     "GameNetworkType": "Multiplayer",
@@ -23,6 +23,6 @@
     "PerMapRanking": false,
     "LeaderboardType": "None",
     "CsProjName": "",
-    "StartupScene": "scenes/minimal.scene"
+    "StartupScene": "scenes/chat.scene"
   }
 }
