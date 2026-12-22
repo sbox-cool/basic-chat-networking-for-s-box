@@ -1,0 +1,12 @@
+sourceVersion: 1
+kind: collection
+id: chat_messages
+name: "chat_messages"
+description: "One shared record that holds the latest chat messages"
+scope: "global"
+# Players reach this data only through the endpoints below.
+accessMode: "endpoint"
+schema:
+  messages:
+    type: "array"
+    default: []

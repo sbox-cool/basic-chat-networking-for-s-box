@@ -7,11 +7,7 @@
 	<div class="chat-container">
 		<div class="chat-header">
 			<span>Chat</span>
-			@if ( ChatManager.Instance is not null )
-			{
-				var secs = (int)MathF.Ceiling( ChatManager.Instance.SecondsUntilSync );
-				<span class="chat-sync">sync in @(secs)s</span>
-			}
+			<span class="chat-error">@(ChatManager.Instance?.Error)</span>
 		</div>
 
 		<div class="chat-messages" @ref="MessageList">
@@ -28,8 +24,8 @@
 		</div>
 
 		<div class="chat-input-row">
-			<TextEntry class="chat-input" @ref="InputField" />
-			<div class="chat-send" onmousedown=@OnSendClicked>Send</div>
+			<TextEntry class="chat-input" @ref="InputField" onsubmit=@Submit />
+			<div class="chat-send" onclick=@Submit>Send</div>
 		</div>
 	</div>
 </root>
@@ -39,6 +35,12 @@
 	public Panel MessageList { get; set; }
 	public TextEntry InputField { get; set; }
 	private bool _needsFocus = true;
+
+	protected override void OnTreeFirstBuilt()
+	{
+		base.OnTreeFirstBuilt();
+		MessageList.PreferScrollToBottom = true;
+	}
 
 	protected override void OnUpdate()
 	{
@@ -52,40 +54,20 @@
 			InputField.Focus();
 			_needsFocus = false;
 		}
-
-		// Enter key sends message
-		if ( Input.Pressed( "Chat" ) )
-		{
-			Submit();
-		}
 	}
 
-	private void OnSendClicked()
-	{
-		Log.Info( $"[Chat] Send clicked" );
-		Submit();
-	}
-
-	private void Submit()
+	private async void Submit()
 	{
 		var text = InputField?.Text ?? "";
-		Log.Info( $"[Chat] Submit, text='{text}'" );
-		if ( string.IsNullOrWhiteSpace( text ) ) return;
-		if ( ChatManager.Instance is null ) return;
+		if ( string.IsNullOrWhiteSpace( text ) || ChatManager.Instance is null ) return;
 
-		_ = ChatManager.Instance.SendMessage( text );
-		InputField.Text = "";
+		// Keep the text when the server refuses it, so the player can fix it and try again.
+		if ( await ChatManager.Instance.SendAsync( text ) && InputField.IsValid() )
+			InputField.Text = "";
 		_needsFocus = true;
 	}
 
-	protected override int BuildHash()
-	{
-		var count = ChatManager.Instance?.Messages.Count ?? 0;
-		var sending = ChatManager.Instance?.IsSending ?? false;
-		var text = InputField?.Text ?? "";
-		var syncSecs = (int)MathF.Ceiling( ChatManager.Instance?.SecondsUntilSync ?? 0 );
-		return System.HashCode.Combine( count, sending, text, syncSecs );
-	}
+	protected override int BuildHash() => HashCode.Combine( ChatManager.Instance?.Revision );
 }
 
 <style>
@@ -106,6 +88,10 @@
 		pointer-events: all;
 	}
 
+	.chat-header, .chat-message, .chat-input-row {
+		flex-shrink: 0;
+	}
+
 	.chat-header {
 		padding: 8px 12px;
 		font-size: 14px;
@@ -118,10 +104,10 @@
 		align-items: center;
 	}
 
-	.chat-sync {
+	.chat-error {
 		font-size: 11px;
 		font-weight: normal;
-		color: rgba(255, 255, 255, 0.4);
+		color: #ff8a80;
 	}
 
 	.chat-messages {

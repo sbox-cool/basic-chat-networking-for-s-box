@@ -1,0 +1,30 @@
+sourceVersion: 1
+kind: endpoint
+id: send-message
+description: "Check a chat message and add it to the shared log"
+method: "POST"
+runtime: javascript
+script: |
+  const MAX_LENGTH = 200;
+  const MAX_MESSAGES = 20;
+  const COOLDOWN_MS = 1000;
+
+  export default function handle(req, ns) {
+    if (req.player === null) ns.fail("AUTH_REQUIRED", "Sign in to chat.", 401);
+
+    const text = String(req.input.text ?? "").trim();
+    if (text === "") ns.fail("EMPTY_MESSAGE", "Message cannot be empty.");
+    if (text.length > MAX_LENGTH) ns.fail("MESSAGE_TOO_LONG", `Message is longer than ${MAX_LENGTH} characters.`);
+
+    const chat = ns.records.get("chat_messages", "global") ?? { messages: [] };
+    const now = ns.now();
+    const steamId = req.player.steamId;
+    if (chat.messages.some(m => m.steamId === steamId && now - m.timestamp < COOLDOWN_MS)) {
+      ns.fail("TOO_FAST", "Wait a moment before sending again.", 429);
+    }
+
+    const displayName = String(req.input.displayName ?? "Player").slice(0, 32);
+    const messages = [...chat.messages, { steamId, displayName, text, timestamp: now }].slice(-MAX_MESSAGES);
+    ns.records.put("chat_messages", "global", { messages });
+    return { ok: true, messages };
+  }
